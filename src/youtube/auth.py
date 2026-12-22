@@ -1,71 +1,145 @@
-import httplib2
+"""Desktop consent and shared, noninteractive YouTube credentials."""
+
+import argparse
+import json
 import os
-import sys
+import tempfile
+from pathlib import Path
 
+from filelock import FileLock
+from google.auth.credentials import Credentials as BaseCredentials
+from google.auth.exceptions import RefreshError, TransportError
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
-from oauth2client.client import flow_from_clientsecrets
-from oauth2client.file import Storage
-from oauth2client.tools import run_flow
+from googleapiclient.errors import HttpError
+from requests.exceptions import RequestException
 
-from src.my_types import SafeNamespace
-
-CLIENT_SECRETS_FILE = os.environ.get("CLIENT_SECRETS_FILE", "client_secrets.json")
-YOUTUBE_API_SCOPES = os.environ.get(
-    "YOUTUBE_SCOPES", "https://www.googleapis.com/auth/youtube.upload,https://www.googleapis.com/auth/youtube"
-).split(",")
-YOUTUBE_API_SERVICE_NAME = "youtube"
-YOUTUBE_API_VERSION = "v3"
-MISSING_CLIENT_SECRETS_MESSAGE = f"""
-WARNING: Please configure OAuth 2.0
-
-To make this sample run you will need to populate the client_secrets.json file
-found at:
-
-   {os.path.abspath(os.path.join(os.path.dirname(__file__), CLIENT_SECRETS_FILE))}
-
-with information from the API Console
-https://console.cloud.google.com/
-
-For more information about the client_secrets.json file format, please visit:
-https://developers.google.com/api-client-library/python/guide/aaa_client_secrets
-"""
+SCOPE = "https://www.googleapis.com/auth/youtube"
 
 
-def get_authenticated_service(args):
-    client_secrets_path = os.path.abspath(
-        os.path.join(os.path.dirname(__file__), CLIENT_SECRETS_FILE)
-    )
-    flow = flow_from_clientsecrets(
-        client_secrets_path,
-        scope=YOUTUBE_API_SCOPES,
-        message=MISSING_CLIENT_SECRETS_MESSAGE,
-    )
-
-    storage = Storage("%s-oauth2.json" % sys.argv[0])
-    credentials = storage.get()
-
-    if credentials is None or credentials.invalid:
-        credentials = run_flow(flow, storage, args)
-
-    return build(
-        YOUTUBE_API_SERVICE_NAME,
-        YOUTUBE_API_VERSION,
-        http=credentials.authorize(httplib2.Http()),
-    )
+class AuthError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
 
 
-if __name__ == "__main__":
-    get_authenticated_service(
-        args=SafeNamespace(
-            noauth_local_webserver=False,
-            logging_level="DEBUG",
-            auth_host_name="localhost",
-            auth_host_port=[8080, 8090],
+def atomic_write(path, content):
+    """Keep the old file if the share disappears or replacement fails."""
+    with tempfile.NamedTemporaryFile(
+        dir=path.parent, delete=False, mode="w", encoding="utf-8"
+    ) as stream:
+        tmp = Path(stream.name)
+        try:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            stream.close()
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def verify(credentials, channel):
+    if not credentials.refresh_token:
+        raise AuthError(10, "Missing offline access. Run uploader auth.")
+    if not channel or not credentials.has_scopes([SCOPE]):
+        raise AuthError(11, "Check channel ID and authorization scope.")
+    service = build("youtube", "v3", credentials=credentials)
+    result = service.channels().list(part="id", mine=True).execute()
+    if [item["id"] for item in result["items"]] != [channel]:
+        raise AuthError(11, "Unexpected YouTube channel. Check channel ID and sign-in.")
+
+
+def authorize(argv):
+    parser = argparse.ArgumentParser(prog="uploader auth")
+    parser.add_argument("--client-file", type=Path, required=True)
+    parser.add_argument("--token-file", type=Path, required=True)
+    parser.add_argument("--channel-id", required=True)
+    args = parser.parse_args(argv)
+    path = args.token_file
+    if not path.parent.is_dir() or path.resolve() == args.client_file.resolve():
+        raise AuthError(
+            11, "Choose a separate token file in an existing private folder."
         )
+    config = json.loads(args.client_file.read_text(encoding="utf8"))
+    if "installed" not in config:
+        raise AuthError(11, "Choose a Desktop OAuth client.")
+    flow = InstalledAppFlow.from_client_config(config, [SCOPE])
+    credentials = flow.run_local_server(
+        host="127.0.0.1",
+        port=0,
+        access_type="offline",
+        prompt="consent",
+        authorization_prompt_message="Complete authorization in your browser.",
+        timeout_seconds=300,
     )
+    verify(credentials, args.channel_id)
+    with FileLock(str(path) + ".lock", timeout=30):
+        atomic_write(path, credentials.to_json())
+    print("Channel verified. Credentials saved.")
+    return 0
 
-    import shutil
-    shutil.copy(
-        "src/youtube/auth.py-oauth2.json",
-        "/Volumes/appdata/youtube-uploader-python/oauth/uploader-oauth2.json",
-    )
+
+def token_path():
+    return Path(os.getenv("TOKEN_FILE", "/config/token.json"))
+
+
+def load_verified(force=False, previous=None):
+    path = token_path()
+    if not path.is_file():
+        raise AuthError(10, "Check the token mount or run uploader auth.")
+    channel = os.getenv("YOUTUBE_CHANNEL_ID")
+    if not channel:
+        raise AuthError(11, "Set YOUTUBE_CHANNEL_ID.")
+    try:
+        with FileLock(str(path) + ".lock", timeout=60):
+            credentials = Credentials.from_authorized_user_file(str(path))
+            changed = (
+                not credentials.valid
+                or force
+                or (previous is not None and credentials.token == previous)
+            )
+            if changed:
+                credentials.refresh(Request())
+            verify(credentials, channel)
+            if changed:
+                atomic_write(path, credentials.to_json())
+            return credentials
+    except RefreshError as exc:
+        if exc.retryable:
+            raise AuthError(12, "Temporary Google authorization failure.") from None
+        if "invalid_grant" in str(exc):
+            raise AuthError(10, "Authorization expired. Run uploader auth.") from None
+        raise AuthError(11, "Check the OAuth client configuration.") from None
+    except HttpError as exc:
+        if exc.resp.status == 429 or exc.resp.status >= 500:
+            raise AuthError(12, "Temporary channel verification failure.") from None
+        raise AuthError(
+            11, "Check YouTube API access and channel configuration."
+        ) from None
+    except (TransportError, RequestException, ConnectionError, TimeoutError):
+        raise AuthError(12, "Temporary connection failure.") from None
+    except (ValueError, KeyError, OSError):
+        raise AuthError(11, "Check the credential file and mount.") from None
+
+
+class SharedCredentials(BaseCredentials):
+    """Workers use distinct transports and refresh through the same locked store."""
+
+    def __init__(self, initial):
+        super().__init__()
+        self.token, self.expiry = initial.token, initial.expiry
+
+    def refresh(self, request):
+        current = load_verified(previous=self.token)
+        self.token, self.expiry = current.token, current.expiry
+
+
+def get_authenticated_service(initial):
+    return build("youtube", "v3", credentials=SharedCredentials(initial))
