@@ -1,6 +1,7 @@
 """Durable side-effect journal. Serialize organizers per channel, not upload workers."""
 
 import hashlib
+from uuid import uuid4
 from contextlib import closing, contextmanager
 from src import database as db
 from src.youtube.playlists import Review
@@ -168,9 +169,9 @@ class Ledger:
                 return db.one(
                     cur,
                     """INSERT INTO upload_attempts(recording_id,generation,state,
-                    started,heartbeat,lease_until) VALUES (%s,%s,'active',now(),now(),
-                    now()+interval '10 minutes') RETURNING id""",
-                    (target, self.generation),
+                    started,heartbeat,lease_until,session_ref,final_possible) VALUES (%s,%s,'active',now(),now(),
+                    now()+interval '10 minutes',%s,false) RETURNING id""",
+                    (target, self.generation, uuid4().hex),
                 )["id"]
 
     def _confirm(self, cur, action, target, remote):
@@ -210,7 +211,9 @@ class Ledger:
                 (remote, recording, self.id, remote),
             )
             cur.execute(
-                """UPDATE upload_attempts SET state='confirmed',finished=now()
+                """UPDATE upload_attempts SET state='confirmed',finished=now(),
+                    acknowledged=(SELECT size FROM recordings WHERE id=recording_id),
+                    lease_until=NULL,session_ref=NULL
                     WHERE recording_id=%s AND state='active'""",
                 (recording,),
             )
@@ -237,3 +240,39 @@ class Ledger:
                 (item, self.id, video),
             )
             self._confirm(cur, "insert", video, item)
+
+    def claim(self, recording):
+        with self.write() as cur:
+            db.one(
+                cur,
+                "SELECT id FROM recordings WHERE id=%s AND event_id=%s AND video_id IS NULL FOR UPDATE",
+                (recording, self.id),
+            )
+            cur.execute(
+                """SELECT a.* FROM upload_attempts a JOIN recordings r ON r.id=a.recording_id
+                WHERE a.recording_id=%s AND r.event_id=%s AND r.video_id IS NULL
+                AND a.state='active' FOR UPDATE""",
+                (recording, self.id),
+            )
+            attempt = cur.fetchone()
+            if attempt:
+                if attempt["generation"] == self.generation:
+                    raise Review("Recording already claimed.")
+                return db.one(
+                    cur,
+                    """UPDATE upload_attempts SET generation=%s,heartbeat=now(),
+                  lease_until=now()+interval '10 minutes' WHERE id=%s RETURNING *""",
+                    (self.generation, attempt["id"]),
+                )
+        attempt_id = self.begin("upload", recording)
+        return db.query("SELECT * FROM upload_attempts WHERE id=%s", (attempt_id,))[0]
+
+    def checkpoint(self, attempt, offset, final_possible):
+        with self.write() as cur:
+            db.one(
+                cur,
+                """UPDATE upload_attempts SET acknowledged=%s,final_possible=%s,
+                   heartbeat=now(),lease_until=now()+interval '10 minutes'
+                   WHERE id=%s AND generation=%s AND state='active' RETURNING id""",
+                (offset, final_possible, attempt, self.generation),
+            )

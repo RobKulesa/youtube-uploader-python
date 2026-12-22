@@ -1,28 +1,14 @@
 # Volleyball Video Uploader
 
-## Build and run flyway container:
+## Build and verify
 
 ```sh
-docker build --target flyway --tag volleyball-flyway .
+docker build --target flyway -t volleyball-flyway .
+docker build --target runtime -t volleyball-uploader:local .
+docker run --rm volleyball-uploader:local auth --help
 ```
 
-```sh
-docker run -t --rm volleyball-flyway
-```
-
-## Build and push and run main container:
-
-```sh
-DOCKER_BUILDKIT=1 docker build --platform linux/amd64 --target runtime --tag robjkulesa/youtube-uploader-python .
-```
-
-```sh
-docker image push robjkulesa/youtube-uploader-python
-```
-
-```sh
-docker run -t --rm -v {path to videos}:/videos robjkulesa/youtube-uploader-python
-```
+Use the desktop sign-in and monthly check below before enabling uploads. See **PostgreSQL and permissions** for migration and runtime secrets. Always run migrations from the same revision as the uploader. The User Scripts in deploy/unraid are templates and have no schedule until installed.
 
 ## Releases
 
@@ -61,3 +47,9 @@ Inspect `uploader reconcile --event ID` for recordings and uncertain operations.
 Apply V0.4 and grant runtime access to discovery_scans. Mount the parent media directory read-only at /videos. When copying and naming is complete, create READY.txt inside each intended event. Create it again after changes. Preview with `uploader discover --dry-run`. The first live scan records the manifest, and a second unchanged scan processes it. Completed manifests are skipped. Remove the marker to exclude an event from future scans.
 
 Set the database and auth variables in deploy/unraid/discover.sh's environment. DB_PASSWORD_FILE must point at the host secret. UPLOAD_PRIVACY defaults to private. Explicitly use unlisted for team links. Test with a dedicated private event and leave the User Script disabled until restart testing passes. Schedule every five minutes with `*/5 * * * *`.
+
+## Resumable uploads
+
+Apply V0.5 before starting workers. Keep the private config directory persistent. The uploader stores a protected session file there for each active recording. Do not delete those files on restart. Use UPLOAD_CHUNK_MIB (default 16) and --concurrent-uploads (default 2) to tune memory and network use. SIGTERM stops new transfers. Run the same command after interruption. An expired session that might have accepted the final chunk requires manual reconciliation.
+
+The CLI prints progress, then checks processing and visibility. Rerun while processing is pending. Discovery rechecks pending events. A successful shareable event prints its playlist URL. Higher resolutions can still be processing. Private events stay private.

@@ -9,16 +9,43 @@ from src import database as db
 from src.ledger import Ledger, channel_lock, event, prepare
 from src.youtube import auth, playlists
 from src.youtube.playlists import Review
-from src.my_types import Privacy
-from src.youtube.upload_video import main as transfer
+from src.youtube.upload_video import send, STOP
 
 
-def send(row, path, privacy, credentials, ledger):
-    ledger.begin("upload", row["id"])
-    _, video = transfer(str(path), row["title"], Privacy(privacy), credentials)
-    if not video:
-        raise Review("Upload outcome uncertain.")
-    ledger.video(row["id"], video)
+def processed(api, ledger, rows, privacy, channel):
+    ids = [row["video_id"] for row in rows]
+    statuses = {}
+    for i in range(0, len(ids), 50):
+        response = (
+            api.videos()
+            .list(part="snippet,status,processingDetails", id=",".join(ids[i : i + 50]))
+            .execute()
+        )
+        for video in response.get("items", []):
+            if (
+                video["snippet"]["channelId"] != channel
+                or video["status"]["privacyStatus"] != privacy
+            ):
+                raise Review(
+                    "Video ownership or visibility changed. Check YouTube Studio."
+                )
+            status = video["status"]["uploadStatus"]
+            if status in ("rejected", "failed", "deleted"):
+                raise Review("Video unavailable. Check YouTube Studio.")
+            state = video.get("processingDetails", {}).get("processingStatus")
+            if state in ("failed", "terminated"):
+                raise Review("Video processing failed. Check YouTube Studio.")
+            statuses[video["id"]] = state or (
+                "succeeded" if status == "processed" else "processing"
+            )
+    with ledger.write() as cur:
+        for row in rows:
+            db.one(
+                cur,
+                "UPDATE recordings SET processing=%s WHERE id=%s RETURNING id",
+                (statuses.get(row["video_id"], "pending"), row["id"]),
+            )
+    return all(statuses.get(video) == "succeeded" for video in ids)
 
 
 def run(command, args, files):
@@ -61,6 +88,9 @@ def run(command, args, files):
         if sync_only and not remote:
             raise Review("Link an existing playlist first.")
         ledger = prepare(channel, folder, title, args.privacy, files)
+        print(f"Event {ledger.id}: {title}", flush=True)
+        if STOP.is_set():
+            raise Review("Shutdown requested.")
         manifest = getattr(args, "manifest", None)
         if manifest:
             from src.discovery import snapshot
@@ -90,27 +120,43 @@ def run(command, args, files):
                     try:
                         job.result()
                     except Exception as exc:
-                        print(
-                            f"Recording {jobs[job]['id']} incomplete ({type(exc).__name__})"
+                        reason = (
+                            str(exc)
+                            if isinstance(exc, (auth.AuthError, Review))
+                            else type(exc).__name__
                         )
+                        print(f"Recording {jobs[job]['id']} incomplete ({reason})")
                         failures.append(exc)
-                        if not isinstance(exc, Review):
+                        if STOP.is_set() or not isinstance(exc, Review):
                             for pending in jobs:
                                 pending.cancel()
+        if STOP.is_set():
+            raise Review("Work paused. Resolve any errors and resume this event.")
         rows = ledger.recordings()
+        print(
+            f"Uploaded {sum(bool(row['video_id']) for row in rows)}/{len(rows)} recordings."
+        )
         desired = [r["video_id"] for r in rows if r["video_id"]]
         playlists.sync(
             api, remote, desired, ledger.known(), ledger=ledger, reorder=args.reorder
         )
         if failures or len(desired) != len(rows):
             raise Review("Incomplete recordings. Check reconcile before retrying.")
+        ready = processed(api, ledger, rows, args.privacy, channel)
         with ledger.write() as cur:
             db.one(
                 cur,
-                "UPDATE events SET state='complete',manifest=%s WHERE id=%s RETURNING id",
-                (manifest, ledger.id),
+                "UPDATE events SET state=%s,manifest=%s WHERE id=%s RETURNING id",
+                ("complete" if ready else "processing", manifest, ledger.id),
             )
-        print(f"Verified membership for {len(rows)} recordings.")
+        if not ready:
+            print("Waiting for YouTube processing. Run again to recheck.")
+        elif args.privacy == "private":
+            print(f"Verified {len(rows)} private videos. Playlist remains private.")
+        else:
+            print(
+                f"Ready to watch ({len(rows)} videos). 4K may take longer. https://www.youtube.com/playlist?list={remote}"
+            )
         return 0
 
 

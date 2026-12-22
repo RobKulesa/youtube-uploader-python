@@ -106,6 +106,16 @@ def test_event_rerun(store, tmp_path, monkeypatch):
     api = Mock()
     monkeypatch.setattr(events.auth, "load_verified", lambda: Mock())
     monkeypatch.setattr(events.auth, "get_authenticated_service", lambda _: api)
+    api.videos.return_value.list.return_value.execute.return_value = {
+        "items": [
+            {
+                "id": name,
+                "snippet": {"channelId": "owner"},
+                "status": {"privacyStatus": "private", "uploadStatus": "processed"},
+            }
+            for name in ("a.mov", "b.mov")
+        ]
+    }
     lists = api.playlists.return_value
     lists.list.return_value.execute.side_effect = lambda: {
         "items": [

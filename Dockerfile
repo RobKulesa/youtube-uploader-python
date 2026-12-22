@@ -1,61 +1,21 @@
-##############
-### Flyway
-##############
-
 FROM flyway/flyway:10-alpine AS flyway
-
-USER flyway
-# Copy the flyway files to the container
-COPY ./database/flyway /flyway
 USER root
+RUN apk add --no-cache bash tzdata
+COPY ./database/flyway /flyway
 RUN chmod +x /flyway/entrypoint.bash
+ENV TZ=America/New_York
+USER flyway
 ENTRYPOINT ["/flyway/entrypoint.bash"]
 
-USER root
-
-RUN apk add --no-cache tzdata
-ENV TZ=America/New_York
-RUN apk add --no-cache postgresql-client bash
-USER flyway
-
-##############
-### Builder
-##############
 FROM python:3.12-slim AS builder
-
-USER root
 WORKDIR /app
+COPY pyproject.toml uv.lock README.md ./
+COPY src ./src/
+RUN pip install --no-cache-dir uv && uv sync --locked --no-dev --no-editable
 
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt -qq update && apt -qq -y --no-install-recommends install git
-
-# Build uv app with dependencies installed
-ENV UV_CACHE_DIR=/tmp/uv_cache
-
-COPY pyproject.toml uv.lock README.md /app/
-COPY src /app/src/
-
-RUN pip install --upgrade pip && \
-    pip install uv && \
-    uv sync --frozen
-
-RUN --mount=type=cache,target=$UV_CACHE_DIR \
-    chown -R root:root /app && \
-    uv build --sdist
-
-##############
-### Runtime
-##############
 FROM python:3.12-slim AS runtime
-
-USER root
-
-COPY --from=builder /app/dist/*.tar.gz .
-
-ENV TOKEN_FILE=/config/token.json
-
-RUN pip install *.tar.gz && rm *.tar.gz
+WORKDIR /app
+COPY --from=builder /app/.venv /app/.venv
+ENV TOKEN_FILE=/config/token.json PYTHONUNBUFFERED=1
 USER 10001:10001
-
-ENTRYPOINT ["uploader"]
+ENTRYPOINT ["/app/.venv/bin/uploader"]

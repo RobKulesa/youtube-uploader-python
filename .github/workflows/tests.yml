@@ -15,3 +15,36 @@ jobs:
       - if: runner.os == 'Linux'
         run: uv run --locked --python 3.12 --with pgserver==0.1.4 pytest
       - run: uv run --locked --python 3.12 ruff check
+
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build both targets and validate the headless CLI
+        run: |
+          bash -n deploy/unraid/auth-check.sh
+          bash -n deploy/unraid/discover.sh
+          docker build --target runtime -t uploader:test .
+          docker build --target flyway -t migration:test .
+          docker run --rm uploader:test auth --help
+          status=0
+          docker run --rm uploader:test auth-check --refresh || status=$?
+          test "$status" -eq 10
+      - name: Rehearse migrations twice on disposable PostgreSQL
+        run: |
+          docker network create integration
+          openssl rand -hex 24 > "$RUNNER_TEMP/password"
+          docker run --rm -d --network integration --name pg \
+            -v "$RUNNER_TEMP/password:/password:ro" \
+            -e POSTGRES_PASSWORD_FILE=/password postgres:16-alpine
+          for attempt in {1..30}; do
+            if docker exec pg pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          for attempt in 1 2; do
+            docker run --rm --network integration \
+              -v "$RUNNER_TEMP/password:/password:ro" \
+              -e FLYWAY_URL=jdbc:postgresql://pg:5432/postgres \
+              -e FLYWAY_USER=postgres -e FLYWAY_PASSWORD_FILE=/password migration:test
+          done
+          docker exec pg psql -U postgres -c 'SELECT final_possible FROM volleyball_uploader.upload_attempts'

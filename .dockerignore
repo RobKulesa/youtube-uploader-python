@@ -10,3 +10,4 @@ IMPLEMENTATION_PLAN.md
 dist
 .pytest_cache
 .ruff_cache
+**/session-*.json

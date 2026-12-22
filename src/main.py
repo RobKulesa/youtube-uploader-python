@@ -1,5 +1,6 @@
 import argparse
 import sys
+import signal
 from pathlib import Path
 from src.youtube import auth, playlists
 
@@ -59,6 +60,12 @@ def run(command, args):
 
 def main():
     argv = sys.argv[1:]
+    if argv in (["--help"], ["-h"]):
+        print(
+            "uploader {auth,auth-check,upload,sync-playlist,discover,migrate-history,reconcile} [options]"
+        )
+        print("Use uploader COMMAND --help for options. Flag-only commands run upload.")
+        return 0
     command = argv.pop(0) if argv and not argv[0].startswith("-") else "upload"
     try:
         if command == "auth":
@@ -74,7 +81,17 @@ def main():
                 else events.reconcile(argv)
             )
         if command in ("upload", "sync-playlist", "discover"):
-            return media(command, argv)
+            from src.youtube.upload_video import STOP
+
+            previous = {
+                sig: signal.signal(sig, lambda *_: STOP.set())
+                for sig in (signal.SIGTERM, signal.SIGINT)
+            }
+            try:
+                return media(command, argv)
+            finally:
+                for sig, handler in previous.items():
+                    signal.signal(sig, handler)
         raise playlists.Review(
             "Unknown command. Use auth, auth-check, upload, discover, sync-playlist, reconcile or migrate-history."
         )

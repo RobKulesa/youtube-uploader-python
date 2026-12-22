@@ -47,6 +47,8 @@ def discover(args):
     channel = os.environ["YOUTUBE_CHANNEL_ID"]
     failed = False
     for folder in sorted(args.directory.iterdir()):
+        if events.STOP.is_set():
+            return 2
         if folder.is_symlink() or not folder.is_dir() or folder.name.startswith("."):
             continue
         try:
