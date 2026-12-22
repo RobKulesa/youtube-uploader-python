@@ -1,10 +1,10 @@
 FROM flyway/flyway:10-alpine AS flyway
 USER root
-RUN apk add --no-cache bash tzdata
+RUN apk add --no-cache bash tzdata && adduser -D -u 10001 migrator
 COPY ./database/flyway /flyway
 RUN chmod +x /flyway/entrypoint.bash
 ENV TZ=America/New_York
-USER flyway
+USER migrator
 ENTRYPOINT ["/flyway/entrypoint.bash"]
 
 FROM python:3.12-slim AS builder
