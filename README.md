@@ -33,3 +33,7 @@ Enable **Allow GitHub Actions to create and approve pull requests** under Settin
 Create a Personal Mode project with YouTube Data API v3 enabled and download a Desktop OAuth client. Install Python 3.12 and uv on macOS, Windows or Linux. Pause uploader jobs. In the checkout run `uv run uploader auth --client-file "<private client JSON>" --token-file "<mounted private directory>/token.json" --channel-id "<channel ID from Studio>"`. Use your actual native paths. Complete consent in the browser on that computer. Never commit either file.
 
 Mount the private directory read/write at /config in Docker and set YOUTUBE_CHANNEL_ID to the same ID. The default token path is /config/token.json. Use TOKEN_FILE to override. Keep the old credentials until validation passes. Repeat the desktop command to reconnect. Headless jobs never start consent. Exit 10 means sign in or check the mount, 11 indicates configuration and 12 indicates a temporary failure.
+
+## Monthly authentication
+
+Install deploy/unraid/auth-check.sh in Unraid User Scripts. Set UPLOADER_IMAGE to the versioned image and YOUTUBE_CHANNEL_ID in the script environment. Optionally override UPLOADER_CONFIG. Run it manually once with the uploader stopped, then schedule `0 9 1 * *` in server time. It runs `uploader auth-check --refresh` without media or database access, records last success in auth-health.json and alerts on failure. A revoked grant still requires desktop consent.

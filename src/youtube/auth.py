@@ -3,10 +3,14 @@
 import argparse
 import json
 import os
+import time
+import random
+from datetime import datetime, timezone
 import tempfile
 from pathlib import Path
 
 from filelock import FileLock
+from httplib2 import HttpLib2Error
 from google.auth.credentials import Credentials as BaseCredentials
 from google.auth.exceptions import RefreshError, TransportError
 from google.auth.transport.requests import Request
@@ -123,7 +127,13 @@ def load_verified(force=False, previous=None):
         raise AuthError(
             11, "Check YouTube API access and channel configuration."
         ) from None
-    except (TransportError, RequestException, ConnectionError, TimeoutError):
+    except (
+        TransportError,
+        RequestException,
+        HttpLib2Error,
+        ConnectionError,
+        TimeoutError,
+    ):
         raise AuthError(12, "Temporary connection failure.") from None
     except (ValueError, KeyError, OSError):
         raise AuthError(11, "Check the credential file and mount.") from None
@@ -143,3 +153,24 @@ class SharedCredentials(BaseCredentials):
 
 def get_authenticated_service(initial):
     return build("youtube", "v3", credentials=SharedCredentials(initial))
+
+
+def check(argv):
+    parser = argparse.ArgumentParser(prog="uploader auth-check")
+    parser.add_argument("--refresh", action="store_true")
+    args = parser.parse_args(argv)
+    for attempt in range(4):
+        try:
+            load_verified(force=args.refresh)
+            atomic_write(
+                token_path().with_name("auth-health.json"),
+                json.dumps({"last_success": datetime.now(timezone.utc).isoformat()}),
+            )
+            print("Authorization valid.")
+            return 0
+        except AuthError as exc:
+            if exc.code != 12 or attempt == 3:
+                raise
+            time.sleep(random.uniform(0, 2 ** (attempt + 1)))
+        except OSError:
+            raise AuthError(11, "Cannot write authentication health status.") from None

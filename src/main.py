@@ -8,6 +8,7 @@ from src.youtube.upload_video import main as upload_video, Privacy, UploadStatus
 from src.youtube.auth import (
     AuthError,
     authorize,
+    check,
     load_verified,
     get_authenticated_service,
 )
@@ -42,6 +43,8 @@ def main():
     try:
         if sys.argv[1:2] == ["auth"]:
             return authorize(sys.argv[2:])
+        if sys.argv[1:2] == ["auth-check"]:
+            return check(sys.argv[2:])
         return upload()
     except AuthError as exc:
         logger.error("%s", exc)
