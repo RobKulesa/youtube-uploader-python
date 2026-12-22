@@ -37,3 +37,7 @@ Mount the private directory read/write at /config in Docker and set YOUTUBE_CHAN
 ## Monthly authentication
 
 Install deploy/unraid/auth-check.sh in Unraid User Scripts. Set UPLOADER_IMAGE to the versioned image and YOUTUBE_CHANNEL_ID in the script environment. Optionally override UPLOADER_CONFIG. Run it manually once with the uploader stopped, then schedule `0 9 1 * *` in server time. It runs `uploader auth-check --refresh` without media or database access, records last success in auth-health.json and alerts on failure. A revoked grant still requires desktop consent.
+
+## Playlist synchronization
+
+Preview with `uploader sync-playlist --directory "<event>" --playlist "<title>" --privacy unlisted --dry-run`. This command never sends media. Numeric file prefixes override game and playoff order. Use them for ambiguous rounds. Existing playlist titles and external clips are preserved. Use manual sorting on YouTube. Moves require --reorder. Code 2 indicates review is needed. --force is disabled. Media commands are preview-only pending the event migration.
