@@ -1,80 +1,60 @@
-import pandas as pd
-import psycopg2
-import logging
+"""One short transaction per unit of work. Never log the connection or SQL values."""
+
 import os
-from typing import Dict
-from psycopg2.extensions import connection
-from src.youtube.upload_video import UploadStatus, Privacy
+from contextlib import closing, contextmanager
+from pathlib import Path
+from typing import Iterator
 
-DATABASE_CONFIG = {
-    "host": "192.168.4.98",
-    "port": "5432",
-    "database": "postgres",
-    "user": "postgres",
-    "password": "postgres"
-}
-
-logger = logging.getLogger(__name__)
-logger.setLevel(logging.DEBUG)
+import psycopg2
+from psycopg2.extensions import cursor
+from psycopg2.extras import RealDictCursor
 
 
+def connect():
+    password = Path(os.environ["DB_PASSWORD_FILE"]).read_text().rstrip("\r\n")
+    return psycopg2.connect(
+        host=os.environ["PGHOST"],
+        port=os.getenv("PGPORT", "5432"),
+        dbname=os.environ["PGDATABASE"],
+        user=os.environ["PGUSER"],
+        password=password,
+        connect_timeout=5,
+        options="-c search_path=volleyball_uploader,pg_catalog -c lock_timeout=5000",
+    )
 
-def get_uploads() -> pd.DataFrame:
-    stmt = "SELECT * FROM volleyball_uploader.uploads"
-    return connect_and_read(stmt)
 
-def insert_upload(file: str, filename:str, privacy: Privacy) -> None:
-    path, _ = os.path.split(file)
-    stmt = f"INSERT INTO volleyball_uploader.uploads (filename, status, privacy, path) VALUES ('{filename}', '{UploadStatus.PENDING.value}', '{privacy}', '{path}')"
-    connect_and_execute(DATABASE_CONFIG, stmt)
-    return
+@contextmanager
+def transaction() -> Iterator[cursor]:
+    with (
+        closing(connect()) as conn,
+        conn,
+        conn.cursor(cursor_factory=RealDictCursor) as cur,
+    ):
+        yield cur
 
-def update_upload_status(filename: str, status: UploadStatus) -> None:
-    stmt = f"UPDATE volleyball_uploader.uploads SET status = '{status.value}' WHERE filename = '{filename}' AND create_date = (SELECT MAX(create_date) FROM volleyball_uploader.uploads WHERE filename = '{filename}')"
-    connect_and_execute(DATABASE_CONFIG, stmt)
-    return
 
-def update_video_id(filename: str, video_id: str) -> None:
-    stmt = f"UPDATE volleyball_uploader.uploads SET video_id = '{video_id}' WHERE filename = '{filename}' AND create_date = (SELECT MAX(create_date) FROM volleyball_uploader.uploads WHERE filename = '{filename}')"
-    connect_and_execute(DATABASE_CONFIG, stmt)
-    return
+def query(sql, params=()):
+    with transaction() as cur:
+        cur.execute(sql, params)
+        return cur.fetchall()
 
-def get_playlists() -> pd.DataFrame:
-    stmt = "SELECT * FROM volleyball_uploader.playlists"
-    return connect_and_read(stmt)
 
-def insert_playlist(title: str, playlist_id: str, privacy: Privacy) -> None:
-    stmt = f"INSERT INTO volleyball_uploader.playlists (title, playlist_id, privacy) VALUES ('{title}', '{playlist_id}', '{privacy}')"
-    connect_and_execute(DATABASE_CONFIG, stmt)
-    return
+def one(cur, sql, params=()):
+    cur.execute(sql, params)
+    if cur.rowcount != 1:
+        raise RuntimeError("Expected exactly one record")
+    return cur.fetchone()
 
-def create_conn(database_config: Dict, connect_timeout: int = 5) -> connection:
-    try:
-        conn = psycopg2.connect(dbname=database_config["database"], user=database_config["user"],
-                                host=database_config["host"],
-                                password=database_config["password"], connect_timeout=connect_timeout)
-        return conn
-    except Exception as e:
-        logger.exception("Error:" + str(e))
 
-def connect_and_read(stmt) -> pd.DataFrame:
-    try:
-        conn = create_conn(DATABASE_CONFIG)
-        res = pd.read_sql(stmt, conn)
-        conn.close()
-        return res
-    except Exception as e:
-        logger.exception("Error:" + str(e))
-
-def connect_and_execute(database_config, *stmts) -> None:
-    try:
-        conn = create_conn(database_config)
-        curs = conn.cursor()
-        for stmt in stmts:
-            if pd.notna(stmt):
-                curs.execute(stmt)
-        conn.commit()
-        conn.close()
-    except Exception as e:
-        logger.exception("Error:" + str(e))
-
+def preview(title, names):
+    with transaction() as cur:
+        cur.execute("SELECT playlist_id FROM playlists WHERE title=%s", (title,))
+        saved = cur.fetchone()
+        cur.execute(
+            "SELECT filename,video_id FROM uploads WHERE status='UPLOADED' AND filename=ANY(%s)",
+            (names,),
+        )
+        by_name = {}
+        for row in cur:
+            by_name.setdefault(row["filename"], []).append(row["video_id"])
+        return saved["playlist_id"] if saved else None, by_name
