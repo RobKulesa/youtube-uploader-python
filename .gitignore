@@ -12,3 +12,5 @@ auth-health.json
 .pytest_cache/
 .ruff_cache/
 *.lock.tmp
+session-*.json
+*.json.lock
