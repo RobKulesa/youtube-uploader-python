@@ -13,5 +13,5 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv run --locked --python 3.12 pytest
       - if: runner.os == 'Linux'
-        run: uv run --locked --python 3.12 --with pgserver==0.1.4 pytest tests/test_database.py
+        run: uv run --locked --python 3.12 --with pgserver==0.1.4 pytest
       - run: uv run --locked --python 3.12 ruff check

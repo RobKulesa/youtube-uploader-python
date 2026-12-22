@@ -55,3 +55,9 @@ Stop old writers. Back up PostgreSQL and rehearse V0.3 on a copy. Check for dupl
 Preview new work using `uploader upload --directory "/videos/Event" --privacy unlisted --dry-run`. Omit --dry-run to run. Use a stable folder name per channel and verify ambiguous rounds before uploading. A legacy /videos single-folder mount needs a distinct --playlist for each event. Private is the default. Use --concurrent-uploads to tune the worker count.
 
 Inspect `uploader reconcile --event ID` for recordings and uncertain operations. After checking YouTube Studio use --link-playlist ID or --recording ID --link-video ID to adopt confirmed results. Only when the write definitely did not take effect use --confirm-absent create, or --recording ID --confirm-absent upload|insert|move, before retrying. An ambiguous result must remain blocked. Stop scheduled jobs for recovery. Preserve the new ledger and reconcile remote writes before restoring a backup.
+
+## Ready folders
+
+Apply V0.4 and grant runtime access to discovery_scans. Mount the parent media directory read-only at /videos. When copying and naming is complete, create READY.txt inside each intended event. Create it again after changes. Preview with `uploader discover --dry-run`. The first live scan records the manifest, and a second unchanged scan processes it. Completed manifests are skipped. Remove the marker to exclude an event from future scans.
+
+Set the database and auth variables in deploy/unraid/discover.sh's environment. DB_PASSWORD_FILE must point at the host secret. UPLOAD_PRIVACY defaults to private. Explicitly use unlisted for team links. Test with a dedicated private event and leave the User Script disabled until restart testing passes. Schedule every five minutes with `*/5 * * * *`.

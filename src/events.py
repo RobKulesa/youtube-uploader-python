@@ -61,6 +61,12 @@ def run(command, args, files):
         if sync_only and not remote:
             raise Review("Link an existing playlist first.")
         ledger = prepare(channel, folder, title, args.privacy, files)
+        manifest = getattr(args, "manifest", None)
+        if manifest:
+            from src.discovery import snapshot
+
+            if snapshot(args.directory) != (manifest, files):
+                raise Review("Folder changed during preparation.")
         if not remote:
             ledger.begin("create", ledger.id)
             remote = playlists.create(api, title, args.privacy)
@@ -98,6 +104,12 @@ def run(command, args, files):
         )
         if failures or len(desired) != len(rows):
             raise Review("Incomplete recordings. Check reconcile before retrying.")
+        with ledger.write() as cur:
+            db.one(
+                cur,
+                "UPDATE events SET state='complete',manifest=%s WHERE id=%s RETURNING id",
+                (manifest, ledger.id),
+            )
         print(f"Verified membership for {len(rows)} recordings.")
         return 0
 

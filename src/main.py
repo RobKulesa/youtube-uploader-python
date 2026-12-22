@@ -38,6 +38,10 @@ def media(command, argv):
         parser.error("--force disabled. Use sync-playlist or reconcile the recording.")
     if args.concurrent_uploads < 1:
         parser.error("Choose at least one worker.")
+    if command == "discover":
+        from src.discovery import discover
+
+        return discover(args)
     return run(command, args)
 
 
@@ -69,10 +73,10 @@ def main():
                 if command == "migrate-history"
                 else events.reconcile(argv)
             )
-        if command in ("upload", "sync-playlist"):
+        if command in ("upload", "sync-playlist", "discover"):
             return media(command, argv)
         raise playlists.Review(
-            "Unknown command. Use auth, auth-check, upload or sync-playlist."
+            "Unknown command. Use auth, auth-check, upload, discover, sync-playlist, reconcile or migrate-history."
         )
     except auth.AuthError as exc:
         print(exc, file=sys.stderr)
