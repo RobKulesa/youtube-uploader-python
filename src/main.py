@@ -52,13 +52,7 @@ def run(command, args):
         return 0
     title = args.playlist or args.directory.name
     api = auth.get_authenticated_service(auth.load_verified())
-    table = db.get_playlists()
-    matching = table[table.title == title]
-    saved = None if matching.empty else matching.playlist_id.iloc[0]
-    by_name = {}
-    for row in db.get_uploads().itertuples():
-        if row.status == "UPLOADED":
-            by_name.setdefault(row.filename, []).append(row.video_id)
+    saved, by_name = db.preview(title, [p.name for p in paths])
     playlist = playlists.resolve(
         api, os.environ["YOUTUBE_CHANNEL_ID"], title, args.privacy, saved
     )

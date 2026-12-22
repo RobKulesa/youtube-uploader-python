@@ -41,3 +41,9 @@ Install deploy/unraid/auth-check.sh in Unraid User Scripts. Set UPLOADER_IMAGE t
 ## Playlist synchronization
 
 Preview with `uploader sync-playlist --directory "<event>" --playlist "<title>" --privacy unlisted --dry-run`. This command never sends media. Numeric file prefixes override game and playoff order. Use them for ambiguous rounds. Existing playlist titles and external clips are preserved. Use manual sorting on YouTube. Moves require --reorder. Code 2 indicates review is needed. --force is disabled. Media commands are preview-only pending the event migration.
+
+## PostgreSQL and permissions
+
+Set PGHOST, PGPORT, PGDATABASE, PGUSER and DB_PASSWORD_FILE for media commands. Mount the password file read-only. Use a dedicated runtime role with schema usage, table SELECT/INSERT/UPDATE and sequence usage. Grant access to new tables after migration. The runtime defaults to UID/GID 10001. Give it write access to the private config directory and read-only access to media. Rotate previously embedded passwords and retire images with bundled secrets.
+
+Run the Flyway target separately with FLYWAY_URL, FLYWAY_USER and FLYWAY_PASSWORD_FILE. The migrator needs DDL permissions and a readable secret mount. Check existing Flyway history before migrating. A fresh database needs a privileged bootstrap for the original V0.0 database setting. Integration tests use an isolated local PostgreSQL instance via `uv run --with pgserver==0.1.4 pytest`.
