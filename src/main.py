@@ -1,232 +1,105 @@
-from typing import List
-import sys
-import os
 import argparse
-import logging
-import pathlib
-from src.youtube.upload_video import main as upload_video, Privacy, UploadStatus
-from src.youtube.auth import (
-    AuthError,
-    authorize,
-    check,
-    load_verified,
-    get_authenticated_service,
-)
-from src import database as db
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import os
+import sys
+from pathlib import Path
+from src.youtube import auth, playlists
 
-logging.basicConfig()
-logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)
-
-VIDEO_FILE_TYPES = [".mp4", ".mov", ".mkv"]
+EXTENSIONS = {".mp4", ".mov", ".mkv"}
 
 
-def scan_dir(directory: str, recursive: bool) -> List[str]:
-    # Scan the directory for files, only recursively if specified
-    if recursive:
-        return [
-            os.path.join(dp, f)
-            for dp, dn, filenames in os.walk(directory)
-            for f in filenames
-            if os.path.splitext(f)[1].lower() in VIDEO_FILE_TYPES
-        ]
+def files_in(folder):
+    if not folder.is_dir() or folder.is_symlink():
+        raise playlists.Review("Choose an existing event directory.")
+    return sorted(
+        [
+            p
+            for p in folder.iterdir()
+            if not p.is_symlink()
+            and p.is_file()
+            and not p.name.startswith((".", "~"))
+            and p.suffix.lower() in EXTENSIONS
+        ],
+        key=playlists.order_key,
+    )
+
+
+def media(command, argv):
+    parser = argparse.ArgumentParser(prog=f"uploader {command}")
+    parser.add_argument("--directory", type=Path, default=Path("/videos"))
+    parser.add_argument("--playlist")
+    parser.add_argument(
+        "--privacy", choices=["private", "unlisted", "public"], default="private"
+    )
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--reorder", action="store_true")
+    parser.add_argument("--concurrent-uploads", type=int, default=2)
+    parser.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if args.force:
+        parser.error("--force disabled. Use sync-playlist or reconcile the recording.")
+    if args.concurrent_uploads < 1:
+        parser.error("Choose at least one worker.")
+    return run(command, args)
+
+
+def run(command, args):
+    from src import database as db
+
+    if not args.dry_run:
+        raise playlists.Review("Preview only until event migration. Use --dry-run.")
+    paths = files_in(args.directory)
+    if not paths:
+        return 0
+    title = args.playlist or args.directory.name
+    api = auth.get_authenticated_service(auth.load_verified())
+    table = db.get_playlists()
+    matching = table[table.title == title]
+    saved = None if matching.empty else matching.playlist_id.iloc[0]
+    by_name = {}
+    for row in db.get_uploads().itertuples():
+        if row.status == "UPLOADED":
+            by_name.setdefault(row.filename, []).append(row.video_id)
+    playlist = playlists.resolve(
+        api, os.environ["YOUTUBE_CHANNEL_ID"], title, args.privacy, saved
+    )
+    ids = []
+    for path in paths:
+        matches = by_name.get(path.name, [])
+        if len(matches) == 1 and matches[0]:
+            ids.append(matches[0])
+        print(path.name, matches or "unmapped")
+    if playlist:
+        playlists.sync(api, playlist, ids, set(), reorder=args.reorder)
     else:
-        return [
-            os.path.join(directory, f)
-            for f in os.listdir(directory)
-            if os.path.splitext(f)[1].lower() in VIDEO_FILE_TYPES
-        ]
+        print("No saved playlist.")
+    return 0
 
 
 def main():
+    argv = sys.argv[1:]
+    command = argv.pop(0) if argv and not argv[0].startswith("-") else "upload"
     try:
-        if sys.argv[1:2] == ["auth"]:
-            return authorize(sys.argv[2:])
-        if sys.argv[1:2] == ["auth-check"]:
-            return check(sys.argv[2:])
-        return upload()
-    except AuthError as exc:
-        logger.error("%s", exc)
+        if command == "auth":
+            return auth.authorize(argv)
+        if command == "auth-check":
+            return auth.check(argv)
+        if command in ("upload", "sync-playlist"):
+            return media(command, argv)
+        raise playlists.Review(
+            "Unknown command. Use auth, auth-check, upload or sync-playlist."
+        )
+    except auth.AuthError as exc:
+        print(exc, file=sys.stderr)
         return exc.code
+    except playlists.Review as exc:
+        print(exc, file=sys.stderr)
+        return 2
     except Exception as exc:
-        logger.error("Operation failed (%s). Check configuration.", type(exc).__name__)
+        print(
+            f"Operation failed ({type(exc).__name__}). Check settings and retry safely.",
+            file=sys.stderr,
+        )
         return 1
-
-
-def upload():
-    parser = argparse.ArgumentParser(
-        description="Scan directory for new videos to upload to YouTube"
-    )
-    parser.add_argument(
-        "--directory",
-        type=str,
-        required=False,
-        help="The directory to scan for new videos",
-        default="/videos",
-    )
-    parser.add_argument(
-        "--recursive",
-        required=False,
-        action="store_true",
-        help="Scan the directory recursively for new videos",
-        default=False,
-    )
-    parser.add_argument(
-        "--force",
-        required=False,
-        action="store_true",
-        help="Force the upload of all videos, whether they have already been uploaded or not",
-        default=False,
-    )
-    parser.add_argument(
-        "--privacy",
-        type=Privacy,
-        choices=list(Privacy),
-        required=False,
-        help="The privacy setting for the video",
-        default=Privacy.PRIVATE,
-    )
-    parser.add_argument(
-        "--concurrent-uploads",
-        type=int,
-        required=False,
-        help="The number of concurrent uploads to perform (default 10)",
-        default=10,
-    )
-    parser.add_argument(
-        "--playlist",
-        type=str,
-        required=False,
-        help="Name of playlist to add the uploaded videos to. Visibility will match the --privacy setting",
-        default=None,
-    )
-    args = parser.parse_args()
-
-    credentials = load_verified()
-    youtube_api = get_authenticated_service(credentials)
-
-    playlist_id = None
-    if args.playlist:
-        playlists = db.get_playlists()["title"]
-
-        if args.playlist in playlists.values:
-            logger.info(
-                f"Playlist '{args.playlist}' already exists in the database, skipping creation"
-            )
-        else:
-            logger.info(f"Creating playlist '{args.playlist}'")
-
-            try:
-                response = (
-                    youtube_api.playlists()
-                    .insert(
-                        part="snippet,status",
-                        body={
-                            "snippet": {
-                                "title": args.playlist,
-                                "defaultLanguage": "en",
-                            },
-                            "status": {
-                                "privacyStatus": args.privacy.value.lower(),
-                            },
-                        },
-                    )
-                    .execute()
-                )
-                playlist_id = response["id"]
-            except Exception as e:
-                logger.exception(f"Failed to create playlist '{args.playlist}': {e}")
-            else:
-                db.insert_playlist(args.playlist, response["id"], args.privacy)
-                logger.info(
-                    f"Playlist '{args.playlist}' created with ID {response['id']} and privacy {args.privacy.value}"
-                )
-
-    files = scan_dir(args.directory, args.recursive)
-    if len(files) == 0:
-        logger.info(f"No videos found in {args.directory}")
-        return
-
-    with ThreadPoolExecutor(max_workers=args.concurrent_uploads) as executor:
-        future_to_file = {}
-        for i, file in enumerate(sorted(files)):
-            filename = pathlib.Path(file).name
-            stem = pathlib.Path(file).stem
-            uploads = db.get_uploads()
-            if (
-                not args.force
-                and filename
-                in uploads[
-                    uploads["status"].isin(
-                        [UploadStatus.UPLOADED.value, UploadStatus.PENDING.value]
-                    )
-                ].filename.values
-            ):
-                logger.info(f"Skipping {file} as it has already been uploaded")
-                continue
-
-            try:
-                db.insert_upload(file, filename, args.privacy)
-                logger.debug(f"Inserted {file} into the database")
-            except Exception as e:
-                logger.exception(f"Failed to insert {file} into the database: {e}")
-                continue
-
-            future = executor.submit(
-                upload_video,
-                file,
-                stem.replace("_", " ").replace(":", "/"),
-                args.privacy,
-                credentials,
-            )
-            future_to_file[future] = (file, filename)
-
-        for future in as_completed(future_to_file):
-            file, filename = future_to_file[future]
-            try:
-                status, video_id = future.result()
-                logger.info(f"Upload status for {file}: {status}")
-            except Exception as e:
-                logger.exception(f"Failed to upload {file}: {e}")
-                db.update_upload_status(filename, UploadStatus.FAILED)
-            else:
-                db.update_upload_status(filename, status)
-                if video_id:
-                    db.update_video_id(filename, video_id)
-                    logger.info(
-                        f"Updated status for {file} to {status} with video_id {video_id}"
-                    )
-                else:
-                    logger.info(f"Updated status for {file} to {status}")
-
-                if (
-                    args.playlist
-                    and status == UploadStatus.UPLOADED
-                    and playlist_id is not None
-                ):
-                    try:
-                        youtube_api.playlistItems().insert(
-                            part="snippet",
-                            body={
-                                "snippet": {
-                                    "playlistId": playlist_id,
-                                    "position": i,
-                                    "resourceId": {
-                                        "kind": "youtube#video",
-                                        "videoId": video_id,
-                                    },
-                                }
-                            },
-                        ).execute()
-                    except Exception as e:
-                        logger.exception(
-                            f"Failed to add video {video_id} to playlist '{args.playlist}': {e}"
-                        )
-                    else:
-                        logger.info(
-                            f"Added video {video_id} to playlist '{args.playlist}'"
-                        )
 
 
 if __name__ == "__main__":
