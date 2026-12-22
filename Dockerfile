@@ -38,7 +38,7 @@ RUN pip install --upgrade pip && \
 
 RUN --mount=type=cache,target=$UV_CACHE_DIR \
     chown -R root:root /app && \
-    uv build --upgrade --sdist
+    uv build --sdist
 
 ##############
 ### Runtime
@@ -49,7 +49,7 @@ USER root
 
 COPY --from=builder /app/dist/*.tar.gz .
 
-RUN touch /usr/local/bin/uploader-oauth2.json
+ENV TOKEN_FILE=/config/token.json
 
 RUN pip install *.tar.gz && rm *.tar.gz
 

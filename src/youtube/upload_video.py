@@ -43,11 +43,9 @@ def initialize_upload(youtube, options):
             title=options.title,
             description=options.description,
             tags=tags,
-            categoryId=options.category
+            categoryId=options.category,
         ),
-        status=dict(
-            privacyStatus=options.privacyStatus
-        )
+        status=dict(privacyStatus=options.privacyStatus),
     )
 
     # Call the API's videos.insert method to create and upload the video.
@@ -65,10 +63,11 @@ def initialize_upload(youtube, options):
         # practice, but if you're using Python older than 2.6 or if you're
         # running on App Engine, you should set the chunksize to something like
         # 1024 * 1024 (1 megabyte).
-        media_body=MediaFileUpload(options.file, chunksize=-1, resumable=True)
+        media_body=MediaFileUpload(options.file, chunksize=-1, resumable=True),
     )
 
     return resumable_upload(insert_request, options.title)
+
 
 # This method implements an exponential backoff strategy to resume a
 # failed upload.
@@ -83,16 +82,21 @@ def resumable_upload(insert_request, title) -> str:
             logger.info(f"Uploading video {title}...")
             status, response = insert_request.next_chunk()
             if response is not None:
-                if 'id' in response:
-                    logger.info("Video id '%s' was successfully uploaded." %
-                          response['id'])
-                    return response['id']
+                if "id" in response:
+                    logger.info(
+                        "Video id '%s' was successfully uploaded." % response["id"]
+                    )
+                    return response["id"]
                 else:
-                    raise Exception("The upload failed with an unexpected response: %s" % response)
+                    raise Exception(
+                        "The upload failed with an unexpected response: %s" % response
+                    )
         except HttpError as e:
             if e.resp.status in RETRIABLE_STATUS_CODES:
-                error = "A retriable HTTP error %d occurred:\n%s" % (e.resp.status,
-                                                                     e.content)
+                error = "A retriable HTTP error %d occurred:\n%s" % (
+                    e.resp.status,
+                    e.content,
+                )
             else:
                 raise
         except RETRIABLE_EXCEPTIONS as e:
@@ -102,32 +106,31 @@ def resumable_upload(insert_request, title) -> str:
             logger.warning(error)
             retry += 1
             if retry > MAX_RETRIES:
-                raise Exception(f"Failed {MAX_RETRIES} times. No longer attempting to retry.")
+                raise Exception(
+                    f"Failed {MAX_RETRIES} times. No longer attempting to retry."
+                )
 
-            max_sleep = 2 ** retry
+            max_sleep = 2**retry
             sleep_seconds = random.random() * max_sleep
             logger.warning("Sleeping %f seconds and then retrying..." % sleep_seconds)
             time.sleep(sleep_seconds)
 
-def main(
-        file: str, 
-        title: str,
-        privacy_status: Optional[Privacy] = Privacy.PRIVATE
-    ) -> tuple[UploadStatus, Optional[str]]:
 
+def main(
+    file: str, title: str, privacy_status: Privacy, credentials
+) -> tuple[UploadStatus, Optional[str]]:
     args = SafeNamespace(
         file=file,
         title=title,
         privacyStatus=privacy_status.value,
-        logging_level='ERROR',
-        noauth_local_webserver=True
+        logging_level="ERROR",
     )
 
     if not os.path.exists(args.file):
         logger.exception(f"File does not exist: {args.file}")
         return UploadStatus.FAILED, None
 
-    youtube = get_authenticated_service(args)
+    youtube = get_authenticated_service(credentials)
     try:
         video_id = initialize_upload(youtube, args)
         return UploadStatus.UPLOADED, video_id
