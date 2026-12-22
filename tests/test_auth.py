@@ -69,3 +69,21 @@ def test_worker_reuses_refresh(setup):
     worker.refresh(None)
     creds.refresh.assert_not_called()
     assert worker.token == "rotated"
+
+
+def test_monthly_check(setup, monkeypatch):
+    token, creds, _ = setup
+    monkeypatch.setattr(auth.time, "sleep", Mock())
+    creds.refresh.side_effect = [auth.TransportError("offline"), None]
+    assert auth.check(["--refresh"]) == 0
+    assert creds.refresh.call_count == 2
+    assert "last_success" in token.with_name("auth-health.json").read_text()
+
+
+def test_revoked(setup):
+    token, creds, _ = setup
+    creds.refresh.side_effect = auth.RefreshError("invalid_grant")
+    with pytest.raises(auth.AuthError) as exc:
+        auth.check(["--refresh"])
+    assert exc.value.code == 10 and token.read_text() == "old"
+    creds.refresh.assert_called_once()
