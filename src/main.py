@@ -1,5 +1,4 @@
 import argparse
-import os
 import sys
 from pathlib import Path
 from src.youtube import auth, playlists
@@ -43,30 +42,15 @@ def media(command, argv):
 
 
 def run(command, args):
-    from src import database as db
+    from src import events
 
-    if not args.dry_run:
-        raise playlists.Review("Preview only until event migration. Use --dry-run.")
+    if any(p.is_dir() for p in args.directory.iterdir()):
+        raise playlists.Review("Select one event folder without nested directories.")
     paths = files_in(args.directory)
     if not paths:
+        print("No files found.")
         return 0
-    title = args.playlist or args.directory.name
-    api = auth.get_authenticated_service(auth.load_verified())
-    saved, by_name = db.preview(title, [p.name for p in paths])
-    playlist = playlists.resolve(
-        api, os.environ["YOUTUBE_CHANNEL_ID"], title, args.privacy, saved
-    )
-    ids = []
-    for path in paths:
-        matches = by_name.get(path.name, [])
-        if len(matches) == 1 and matches[0]:
-            ids.append(matches[0])
-        print(path.name, matches or "unmapped")
-    if playlist:
-        playlists.sync(api, playlist, ids, set(), reorder=args.reorder)
-    else:
-        print("No saved playlist.")
-    return 0
+    return events.run(command, args, paths)
 
 
 def main():
@@ -77,6 +61,14 @@ def main():
             return auth.authorize(argv)
         if command == "auth-check":
             return auth.check(argv)
+        if command in ("migrate-history", "reconcile"):
+            from src import events
+
+            return (
+                events.migrate(argv)
+                if command == "migrate-history"
+                else events.reconcile(argv)
+            )
         if command in ("upload", "sync-playlist"):
             return media(command, argv)
         raise playlists.Review(

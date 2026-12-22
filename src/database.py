@@ -44,17 +44,3 @@ def one(cur, sql, params=()):
     if cur.rowcount != 1:
         raise RuntimeError("Expected exactly one record")
     return cur.fetchone()
-
-
-def preview(title, names):
-    with transaction() as cur:
-        cur.execute("SELECT playlist_id FROM playlists WHERE title=%s", (title,))
-        saved = cur.fetchone()
-        cur.execute(
-            "SELECT filename,video_id FROM uploads WHERE status='UPLOADED' AND filename=ANY(%s)",
-            (names,),
-        )
-        by_name = {}
-        for row in cur:
-            by_name.setdefault(row["filename"], []).append(row["video_id"])
-        return saved["playlist_id"] if saved else None, by_name

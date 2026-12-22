@@ -40,10 +40,18 @@ Install deploy/unraid/auth-check.sh in Unraid User Scripts. Set UPLOADER_IMAGE t
 
 ## Playlist synchronization
 
-Preview with `uploader sync-playlist --directory "<event>" --playlist "<title>" --privacy unlisted --dry-run`. This command never sends media. Numeric file prefixes override game and playoff order. Use them for ambiguous rounds. Existing playlist titles and external clips are preserved. Use manual sorting on YouTube. Moves require --reorder. Code 2 indicates review is needed. --force is disabled. Media commands are preview-only pending the event migration.
+Preview with `uploader sync-playlist --directory "<event>" --playlist "<title>" --privacy unlisted --dry-run`. This command never sends media. Numeric file prefixes override game and playoff order. Use them for ambiguous rounds. Existing playlist titles and external clips are preserved. Use manual sorting on YouTube. Moves require --reorder. Code 2 indicates review is needed. --force is disabled. Apply the event migration before using media commands.
 
 ## PostgreSQL and permissions
 
 Set PGHOST, PGPORT, PGDATABASE, PGUSER and DB_PASSWORD_FILE for media commands. Mount the password file read-only. Use a dedicated runtime role with schema usage, table SELECT/INSERT/UPDATE and sequence usage. Grant access to new tables after migration. The runtime defaults to UID/GID 10001. Give it write access to the private config directory and read-only access to media. Rotate previously embedded passwords and retire images with bundled secrets.
 
 Run the Flyway target separately with FLYWAY_URL, FLYWAY_USER and FLYWAY_PASSWORD_FILE. The migrator needs DDL permissions and a readable secret mount. Check existing Flyway history before migrating. A fresh database needs a privileged bootstrap for the original V0.0 database setting. Integration tests use an isolated local PostgreSQL instance via `uv run --with pgserver==0.1.4 pytest`.
+
+## Event migration and recovery
+
+Stop old writers. Back up PostgreSQL and rehearse V0.3 on a copy. Check for duplicate remote playlist IDs before migrating. Legacy tables remain intact. Run `uploader migrate-history --dry-run` to list unmapped rows. For each historical folder, supply an owner-reviewed JSON mapping in intended order, e.g. `{"playlist_id":"PL...","privacy":"unlisted","files":{"Game 1.MOV":42}}` where 42 is the legacy upload row ID. Use `uploader migrate-history --directory "<event>" --mapping reviewed.json --dry-run` and repeat with --apply after verifying. Import requires a known video ID, channel ownership and verified membership. Reconcile unmatched history manually. Never mark the historical archive ready.
+
+Preview new work using `uploader upload --directory "/videos/Event" --privacy unlisted --dry-run`. Omit --dry-run to run. Use a stable folder name per channel and verify ambiguous rounds before uploading. A legacy /videos single-folder mount needs a distinct --playlist for each event. Private is the default. Use --concurrent-uploads to tune the worker count.
+
+Inspect `uploader reconcile --event ID` for recordings and uncertain operations. After checking YouTube Studio use --link-playlist ID or --recording ID --link-video ID to adopt confirmed results. Only when the write definitely did not take effect use --confirm-absent create, or --recording ID --confirm-absent upload|insert|move, before retrying. An ambiguous result must remain blocked. Stop scheduled jobs for recovery. Preserve the new ledger and reconcile remote writes before restoring a backup.

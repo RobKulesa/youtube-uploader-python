@@ -34,5 +34,5 @@ def store(pg, monkeypatch):
 
     monkeypatch.setattr(database, "connect", connect)
     with database.transaction() as cur:
-        cur.execute("TRUNCATE uploads, playlists CASCADE")
+        cur.execute("TRUNCATE uploads, playlists, events CASCADE")
     return database
