@@ -7,13 +7,16 @@ FROM flyway/flyway:10-alpine AS flyway
 USER flyway
 # Copy the flyway files to the container
 COPY ./database/flyway /flyway
+USER root
+RUN chmod +x /flyway/entrypoint.bash
 ENTRYPOINT ["/flyway/entrypoint.bash"]
 
 USER root
 
 RUN apk add --no-cache tzdata
 ENV TZ=America/New_York
-RUN apk add --no-cache postgresql-client
+RUN apk add --no-cache postgresql-client bash
+USER flyway
 
 ##############
 ### Builder
@@ -30,7 +33,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 # Build uv app with dependencies installed
 ENV UV_CACHE_DIR=/tmp/uv_cache
 
-COPY . /app/
+COPY pyproject.toml uv.lock README.md /app/
+COPY src /app/src/
 
 RUN pip install --upgrade pip && \
     pip install uv && \
@@ -52,5 +56,6 @@ COPY --from=builder /app/dist/*.tar.gz .
 ENV TOKEN_FILE=/config/token.json
 
 RUN pip install *.tar.gz && rm *.tar.gz
+USER 10001:10001
 
 ENTRYPOINT ["uploader"]
